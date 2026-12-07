@@ -821,7 +821,7 @@ namespace AllenNeuralDynamics.HamamatsuCamera
                         else if (_acquiring)
                         {
                             StartCapture();
-                            var prevIndex = 0;
+                            var previousFrameCount = 0;
                             while (_acquiring && !token.IsCancellationRequested)
                             {
                                 // Check for pause request
@@ -833,7 +833,6 @@ namespace AllenNeuralDynamics.HamamatsuCamera
                                     // Wait until resume is signaled
                                     _resumeEvent.Wait(token);
                                     _resumedWorkers.Signal();
-                                    prevIndex = 0;
                                     Thread.SpinWait(10);
                                     continue;
                                 }
@@ -846,16 +845,20 @@ namespace AllenNeuralDynamics.HamamatsuCamera
                                 if ((eventHappened & DCAMWAIT.CAPEVENT.FRAMEREADY) == 0)
                                     continue;
 
-                                // Retrieve most recent frame indices
+                                // Retrieve the newest buffer and the number of frames captured since StartCapture.
                                 int bufIndex = 0;
-                                int frameId = 0;
+                                int frameCount = 0;
 
-                                if (!_dcamManager.cap_transferinfo(ref bufIndex, ref frameId))
+                                if (!_dcamManager.cap_transferinfo(ref bufIndex, ref frameCount))
                                     continue;
 
-                                while (prevIndex % _bufferCount != bufIndex)
+                                if (frameCount < previousFrameCount) previousFrameCount = 0;
+                                var unread = Math.Min(frameCount - previousFrameCount, _bufferCount);
+                                // Include bufIndex: it is the newest completed frame. Excluding it holds the
+                                // final frame of a trigger stretch until the next stretch begins.
+                                for (var offset = unread - 1; offset >= 0; offset--)
                                 {
-                                    var index = prevIndex % _bufferCount;
+                                    var index = (bufIndex - offset + _bufferCount) % _bufferCount;
                                     var frame = new DCAMBUF_FRAME(index);
                                     if (!_dcamManager.buf_lockframe(ref frame))
                                         continue;
@@ -882,9 +885,8 @@ namespace AllenNeuralDynamics.HamamatsuCamera
 
                                     // Immediate non-blocking enqueue
                                     _acqToProc.Writer.TryWrite(packet);
-                                    prevIndex++;
                                 }
-                                prevIndex = bufIndex;
+                                previousFrameCount = frameCount;
                             }
                             StopCapture();
                         }
